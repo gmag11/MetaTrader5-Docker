@@ -5,11 +5,20 @@ mt5file='/config/.wine/drive_c/Program Files/MetaTrader 5/terminal64.exe'
 WINEPREFIX='/config/.wine'
 WINEDEBUG='-all'
 wine_executable="wine"
-metatrader_version="5.0.36"
+# The official MetaQuotes package; 5.0.36 (2021) times out on IPC with current terminals.
+metatrader_version="5.0.6231"
+# mt5linux 1.x replaced the Wine-side Python server with a prebuilt mt5server.exe and
+# moved to RPyC 6, and its Linux package does not import on Python 3.11. Both sides
+# stay on the 0.1.9 protocol: the same mt5linux and RPyC versions in Wine and Linux.
+mt5linux_version="0.1.9"
+rpyc_version="5.0.1"
+plumbum_version="1.7.0"
 mt5server_port="8001"
 MT5_CMD_OPTIONS="${MT5_CMD_OPTIONS:-}"
 mono_url="https://dl.winehq.org/wine/wine-mono/10.3.0/wine-mono-10.3.0-x86.msi"
-python_url="https://www.python.org/ftp/python/3.9.13/python-3.9.13.exe"
+# 64-bit Python: terminal64.exe only talks to a 64-bit MetaTrader5 library, and the
+# official package publishes current versions for win_amd64 only.
+python_url="https://www.python.org/ftp/python/3.9.13/python-3.9.13-amd64.exe"
 mt5setup_url="https://download.mql5.com/cdn/web/metaquotes.software.corp/mt5/mt5setup.exe"
 
 # Function to display a graphical message
@@ -25,28 +34,34 @@ check_dependency() {
     fi
 }
 
-# Function to check if a Python package is installed
+# Function to check if a Python package is installed at an exact version: $1 name, $2 version
 is_python_package_installed() {
-    python3 -c "import pkg_resources; exit(not pkg_resources.require('$1'))" 2>/dev/null
-    return $?
+    [ "$(python3 -m pip show "$1" 2>/dev/null | awk '/^Version:/ {print $2}')" = "$2" ]
 }
 
-# Function to check if a Python package is installed in Wine
+# Function to check if a Python package is installed in Wine at an exact version
 is_wine_python_package_installed() {
-    $wine_executable python -c "import pkg_resources; exit(not pkg_resources.require('$1'))" 2>/dev/null
-    return $?
+    [ "$($wine_executable python -m pip show "$1" 2>/dev/null | tr -d '\r' | awk '/^Version:/ {print $2}')" = "$2" ]
 }
 
 # Check for necessary dependencies
 check_dependency "curl"
 check_dependency "$wine_executable"
 
+# Create the Wine prefix first: on an empty /config volume drive_c does not exist yet,
+# and the Mono download below would have nowhere to go.
+if [ ! -d "$WINEPREFIX/drive_c" ]; then
+    show_message "[0/7] Creating the Wine prefix..."
+    WINEDLLOVERRIDES="mscoree=d" wineboot --init
+    wineserver -w
+fi
+
 # Install Mono if not present
 if [ ! -e "/config/.wine/drive_c/windows/mono" ]; then
     show_message "[1/7] Downloading and installing Mono..."
-    curl -o /config/.wine/drive_c/mono.msi $mono_url
-    WINEDLLOVERRIDES=mscoree=d $wine_executable msiexec /i /config/.wine/drive_c/mono.msi /qn
-    rm /config/.wine/drive_c/mono.msi
+    curl -L -o /tmp/mono.msi $mono_url
+    WINEDLLOVERRIDES=mscoree=d $wine_executable msiexec /i /tmp/mono.msi /qn
+    rm -f /tmp/mono.msi
     show_message "[1/7] Mono installed."
 else
     show_message "[1/7] Mono is already installed."
@@ -77,8 +92,13 @@ else
 fi
 
 
-# Install Python in Wine if not present
-if ! $wine_executable python --version 2>/dev/null; then
+# Install Python in Wine if not present, or replace a 32-bit one from an older image
+wine_python_bits=$($wine_executable python -c "import struct; print(struct.calcsize('P') * 8)" 2>/dev/null | tr -d '\r')
+if [ "$wine_python_bits" = "32" ]; then
+    show_message "[5/7] Removing the 32-bit Python from Wine..."
+    rm -rf "$WINEPREFIX/drive_c/Program Files (x86)/Python39-32"
+fi
+if [ "$wine_python_bits" != "64" ]; then
     show_message "[5/7] Installing Python in Wine..."
     curl -L $python_url -o /tmp/python-installer.exe
     $wine_executable /tmp/python-installer.exe /quiet InstallAllUsers=1 PrependPath=1
@@ -93,31 +113,31 @@ show_message "[6/7] Installing Python libraries"
 $wine_executable python -m pip install --upgrade --no-cache-dir pip
 # Install MetaTrader5 library in Windows if not installed
 show_message "[6/7] Installing MetaTrader5 library in Windows"
-if ! is_wine_python_package_installed "MetaTrader5==$metatrader_version"; then
+if ! is_wine_python_package_installed "MetaTrader5" "$metatrader_version"; then
     $wine_executable python -m pip install --no-cache-dir MetaTrader5==$metatrader_version
 fi
 # Install mt5linux library in Windows if not installed
 show_message "[6/7] Checking and installing mt5linux library in Windows if necessary"
-if ! is_wine_python_package_installed "mt5linux"; then
-    $wine_executable python -m pip install --no-cache-dir "mt5linux>=0.1.9"
+if ! is_wine_python_package_installed "mt5linux" "$mt5linux_version"; then
+    $wine_executable python -m pip install --no-cache-dir "mt5linux==$mt5linux_version" "rpyc==$rpyc_version"
 fi
 
 # Install python-dateutil if needed (datetime is built-in, but dateutil adds features)
-if ! is_wine_python_package_installed "python-dateutil"; then
+if ! $wine_executable python -m pip show python-dateutil >/dev/null 2>&1; then
     show_message "[6/7] Installing python-dateutil library in Windows"
     $wine_executable python -m pip install --no-cache-dir python-dateutil
 fi
 
 # Install mt5linux library in Linux if not installed
 show_message "[6/7] Checking and installing mt5linux library in Linux if necessary"
-if ! is_python_package_installed "mt5linux"; then
-    pip install --break-system-packages --no-cache-dir --no-deps mt5linux && \
-    pip install --break-system-packages --no-cache-dir rpyc plumbum numpy
+if ! is_python_package_installed "mt5linux" "$mt5linux_version" || ! is_python_package_installed "rpyc" "$rpyc_version"; then
+    pip install --break-system-packages --no-cache-dir --no-deps "mt5linux==$mt5linux_version" && \
+    pip install --break-system-packages --no-cache-dir "rpyc==$rpyc_version" "plumbum==$plumbum_version" numpy
 fi
 
 # Install pyxdg library in Linux if not installed
 show_message "[6/7] Checking and installing pyxdg library in Linux if necessary"
-if ! is_python_package_installed "pyxdg"; then
+if ! python3 -m pip show pyxdg >/dev/null 2>&1; then
     pip install --break-system-packages --no-cache-dir pyxdg
 fi
 
