@@ -155,6 +155,15 @@ You can access MetaEditor program clicking in `IDE` button in MetaTrader5 interf
 
 You need to install [mt5linux library](https://github.com/lucas-campagna/mt5linux) in your Python host. It may be in any OS, not only Linux.
 
+The server inside the container runs mt5linux 0.1.9 over RPyC 5.0.1, and the client must use the same versions: mt5linux 1.x changed its protocol (RPyC 6 and a separate server executable) and does not talk to this image.
+
+```bash
+pip install --no-deps mt5linux==0.1.9
+pip install rpyc==5.0.1 plumbum==1.7.0 numpy
+```
+
+**Before the first `initialize()`, open or select an account in the web interface.** On its first start MetaTrader 5 shows the "Select a company to open an account with" wizard. While that dialog is open the terminal does not answer the Python library, and `initialize()` fails after a while with `(-10005, 'IPC timeout')`. Finish the wizard (a demo account is enough) or close it, then call `initialize()` again; the terminal remembers the account on later starts.
+
 This is a simple snippet to run your Python script fron any host
 
 ```python
@@ -178,6 +187,11 @@ True
 (500, 4120, '22 Dec 2023')
 >>>
 ```
+
+### Troubleshooting
+
+- `initialize()` returns `(-10005, 'IPC timeout')`: a modal dialog is open in the terminal, usually the first-run account wizard described above. Open the web interface, finish or close it, and try again.
+- The installer stops with "A debugger has been found running in your system": the image was built with Wine 11.0 (`winehq-stable`), which trips MetaTrader's anti-debugger check. The Dockerfile installs a pinned Wine development release instead (`WINE_BRANCH` and `WINE_VERSION` build arguments).
 
 ## Configuration
 
