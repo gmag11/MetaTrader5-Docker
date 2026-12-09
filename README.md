@@ -192,6 +192,24 @@ True
 
 - `initialize()` returns `(-10005, 'IPC timeout')`: a modal dialog is open in the terminal, usually the first-run account wizard described above. Open the web interface, finish or close it, and try again.
 - The installer stops with "A debugger has been found running in your system": the image was built with Wine 11.0 (`winehq-stable`), which trips MetaTrader's anti-debugger check. The Dockerfile installs a pinned Wine development release instead (`WINE_BRANCH` and `WINE_VERSION` build arguments).
+- The MQL5.community login or the Market opens an invisible window that blocks the terminal: MetaTrader draws these panels with Microsoft Edge WebView2. See [MQL5.community login and Market](#mql5community-login-and-market).
+
+### MQL5.community login and Market
+
+MetaTrader 5 shows the MQL5.community login, the Market and other web panels with Microsoft Edge WebView2. On the first start the container sets up an official Microsoft WebView2 runtime in the Wine prefix. It is kept in the `/config` volume, so later starts skip the download.
+
+Under Wine these panels render in software and are not stable: some windows may stay grey, fail to repaint or not work at all. Even so, you can log in with your MQL5.community account, and Python control through port 8001 is not affected. If a panel stays blank, close it or restart the container, because the terminal does not start WebView2 again in the same session after a failure.
+
+Two runtimes are available through `WEBVIEW2_RUNTIME`:
+
+- `fixed` (default): WebView2 109.0.1518.140, the official package from the [Microsoft Update Catalog](https://www.catalog.update.microsoft.com/Search.aspx?q=Edge-WebView2%20109), checked against its SHA-256 and unpacked to `C:\WebView2_109` (about 150 MB download). It runs in Windows 7 mode, where it crashes less and renders best under Wine. **It is frozen and receives no security updates.**
+- `evergreen`: the current runtime from Microsoft's standalone installer (about 300 MB download). It receives updates but renders worse under Wine.
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `INSTALL_WEBVIEW2` | `true` | Set to `false` to skip WebView2. The community login and the Market will not work. |
+| `WEBVIEW2_RUNTIME` | `fixed` | `fixed` (109, frozen) or `evergreen` (current, updated). Both can be installed side by side; the variable picks the one the terminal uses. |
+| `WEBVIEW2_ARGS` | `--no-sandbox --use-angle=swiftshader --use-gl=angle --enable-unsafe-swiftshader --in-process-gpu --disable-direct-composition` | Browser arguments for the terminal's WebView2 panels, written on every start to the official WebView2 policy key `AdditionalBrowserArguments`. |
 
 ## Configuration
 

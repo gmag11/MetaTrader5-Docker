@@ -20,6 +20,26 @@ mono_url="https://dl.winehq.org/wine/wine-mono/10.3.0/wine-mono-10.3.0-x86.msi"
 # official package publishes current versions for win_amd64 only.
 python_url="https://www.python.org/ftp/python/3.9.13/python-3.9.13-amd64.exe"
 mt5setup_url="https://download.mql5.com/cdn/web/metaquotes.software.corp/mt5/mt5setup.exe"
+# MetaTrader draws the MQL5.community login, the Market and other web panels with
+# Microsoft Edge WebView2. Without a runtime those windows stay invisible and block the
+# terminal. Two official Microsoft runtimes are supported:
+#   fixed:     WebView2 109.0.1518.140 from the Microsoft Update Catalog, unpacked to
+#              C:\WebView2_109 and run in Windows 7 mode. It renders best under Wine but
+#              is frozen and gets no security updates.
+#   evergreen: the current runtime from Microsoft's standalone installer. It gets updates
+#              but renders worse under Wine.
+INSTALL_WEBVIEW2="${INSTALL_WEBVIEW2:-true}"
+WEBVIEW2_RUNTIME="${WEBVIEW2_RUNTIME:-fixed}"
+webview2_fixed_url="https://catalog.s.download.windowsupdate.com/c/msdownload/update/software/updt/2023/09/microsoftedgestandaloneinstallerx64_1c890b4b8dd6b7c93da98ebdc08ecdc5e30e50cb.exe"
+webview2_fixed_sha256="eac95c8095ec5f9971eade9827d8fb67fd251f5c16e702b5312d31067e39119b"
+webview2_fixed_version="109.0.1518.140"
+webview2_fixed_dir="/config/.wine/drive_c/WebView2_109"
+webview2_evergreen_url="https://go.microsoft.com/fwlink/?linkid=2124701"
+webview2_evergreen_dir="/config/.wine/drive_c/Program Files (x86)/Microsoft/EdgeWebView/Application"
+webview2_policy_key="HKEY_CURRENT_USER\\Software\\Policies\\Microsoft\\Edge\\WebView2"
+# Wine has no usable GPU compositing for WebView2: the default GPU process aborts and the
+# panels stay transparent. Software rendering through SwiftShader makes them usable.
+WEBVIEW2_ARGS="${WEBVIEW2_ARGS:---no-sandbox --use-angle=swiftshader --use-gl=angle --enable-unsafe-swiftshader --in-process-gpu --disable-direct-composition}"
 
 # Function to display a graphical message
 show_message() {
@@ -81,6 +101,71 @@ else
     $wine_executable "/config/.wine/drive_c/mt5setup.exe" "/auto" &
     wait
     rm -f /config/.wine/drive_c/mt5setup.exe
+fi
+
+# Install the WebView2 runtime used by the MQL5.community login and the Market
+install_webview2_fixed() {
+    local tmp=/tmp/webview2-fixed
+    rm -rf "$tmp" && mkdir -p "$tmp"
+    if ! curl -fL -o "$tmp/installer.exe" "$webview2_fixed_url"; then
+        show_message "[3/7] WebView2 download failed; the community login and Market will not work."
+        rm -rf "$tmp"; return 1
+    fi
+    if ! echo "$webview2_fixed_sha256  $tmp/installer.exe" | sha256sum -c --status; then
+        show_message "[3/7] WebView2 checksum mismatch; not installing it."
+        rm -rf "$tmp"; return 1
+    fi
+    # Unpack instead of running the installer: outer package, Edge payload, then MSEDGE.7z
+    7z x -y -o"$tmp/outer" "$tmp/installer.exe" >/dev/null \
+        && 7z x -y -o"$tmp/payload" "$tmp"/outer/MicrosoftEdge_X64_*.exe* >/dev/null \
+        && 7z x -y -o"$tmp/msedge" "$tmp/payload/MSEDGE.7z" >/dev/null \
+        && [ -e "$tmp/msedge/Chrome-bin/$webview2_fixed_version/msedgewebview2.exe" ] \
+        && rm -rf "$webview2_fixed_dir" \
+        && mv "$tmp/msedge/Chrome-bin/$webview2_fixed_version" "$webview2_fixed_dir"
+    local rc=$?
+    rm -rf "$tmp"
+    [ $rc -eq 0 ] || show_message "[3/7] Unpacking WebView2 failed; the community login and Market will not work."
+    return $rc
+}
+
+install_webview2_evergreen() {
+    if curl -fL -o /tmp/webview2-installer.exe "$webview2_evergreen_url"; then
+        $wine_executable /tmp/webview2-installer.exe /silent /install
+        rm -f /tmp/webview2-installer.exe
+    else
+        show_message "[3/7] WebView2 download failed; the community login and Market will not work."
+        return 1
+    fi
+}
+
+if [ "$INSTALL_WEBVIEW2" = "true" ]; then
+    if [ "$WEBVIEW2_RUNTIME" = "evergreen" ]; then
+        if [ ! -d "$webview2_evergreen_dir" ]; then
+            show_message "[3/7] Installing the Microsoft Edge WebView2 runtime (evergreen)..."
+            install_webview2_evergreen && show_message "[3/7] WebView2 runtime installed."
+        else
+            show_message "[3/7] WebView2 runtime (evergreen) is already installed."
+        fi
+        # Use the installed runtime. Drop the fixed runtime's Windows 7 override: when the
+        # key is missing the terminal writes its own default for msedgewebview2.exe (winxp64).
+        $wine_executable reg delete "$webview2_policy_key\\BrowserExecutableFolder" /v terminal64.exe /f >/dev/null 2>&1
+        $wine_executable reg delete "HKEY_CURRENT_USER\\Software\\Wine\\AppDefaults\\msedgewebview2.exe" /f >/dev/null 2>&1
+    else
+        if [ ! -e "$webview2_fixed_dir/msedgewebview2.exe" ]; then
+            show_message "[3/7] Installing the Microsoft Edge WebView2 runtime $webview2_fixed_version..."
+            install_webview2_fixed && show_message "[3/7] WebView2 runtime installed."
+        else
+            show_message "[3/7] WebView2 runtime $webview2_fixed_version is already installed."
+        fi
+        # Point the terminal at the fixed runtime; version 109 crashes in Windows 10 mode
+        $wine_executable reg add "$webview2_policy_key\\BrowserExecutableFolder" \
+            /v terminal64.exe /t REG_SZ /d 'C:\WebView2_109' /f >/dev/null 2>&1
+        $wine_executable reg add "HKEY_CURRENT_USER\\Software\\Wine\\AppDefaults\\msedgewebview2.exe" \
+            /v Version /t REG_SZ /d win7 /f >/dev/null 2>&1
+    fi
+    # Browser arguments for WebView2 instances created by the terminal (official WebView2 policy)
+    $wine_executable reg add "$webview2_policy_key\\AdditionalBrowserArguments" \
+        /v terminal64.exe /t REG_SZ /d "$WEBVIEW2_ARGS" /f >/dev/null 2>&1
 fi
 
 # Recheck if MetaTrader 5 is installed
