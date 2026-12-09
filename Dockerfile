@@ -28,6 +28,7 @@ RUN apt-get update \
     gnupg2 \
     software-properties-common \
     ca-certificates \
+    p7zip-full \
     && mkdir -pm755 /etc/apt/keyrings \
     && wget -O /etc/apt/keyrings/winehq-archive.key https://dl.winehq.org/wine-builds/winehq.key \
     && wget -NP /etc/apt/sources.list.d/ https://dl.winehq.org/wine-builds/debian/dists/bookworm/winehq-bookworm.sources \
