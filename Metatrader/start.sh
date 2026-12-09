@@ -20,6 +20,15 @@ mono_url="https://dl.winehq.org/wine/wine-mono/10.3.0/wine-mono-10.3.0-x86.msi"
 # official package publishes current versions for win_amd64 only.
 python_url="https://www.python.org/ftp/python/3.9.13/python-3.9.13-amd64.exe"
 mt5setup_url="https://download.mql5.com/cdn/web/metaquotes.software.corp/mt5/mt5setup.exe"
+# MetaTrader draws the MQL5.community login, the Market and other web panels with
+# Microsoft Edge WebView2. Without the runtime those windows stay invisible and block
+# the terminal. This is Microsoft's official standalone x64 installer.
+INSTALL_WEBVIEW2="${INSTALL_WEBVIEW2:-true}"
+webview2_url="https://go.microsoft.com/fwlink/?linkid=2124701"
+webview2_dir="/config/.wine/drive_c/Program Files (x86)/Microsoft/EdgeWebView/Application"
+# Wine has no usable GPU compositing for WebView2: the default GPU process aborts and the
+# panels stay transparent. Software rendering through SwiftShader makes them usable.
+WEBVIEW2_ARGS="${WEBVIEW2_ARGS:---no-sandbox --use-angle=swiftshader --use-gl=angle --enable-unsafe-swiftshader --in-process-gpu --disable-direct-composition}"
 
 # Function to display a graphical message
 show_message() {
@@ -81,6 +90,25 @@ else
     $wine_executable "/config/.wine/drive_c/mt5setup.exe" "/auto" &
     wait
     rm -f /config/.wine/drive_c/mt5setup.exe
+fi
+
+# Install the WebView2 runtime used by the MQL5.community login and the Market
+if [ "$INSTALL_WEBVIEW2" = "true" ]; then
+    if [ ! -d "$webview2_dir" ]; then
+        show_message "[3/7] Downloading and installing the Microsoft Edge WebView2 runtime..."
+        if curl -fL -o /tmp/webview2-installer.exe "$webview2_url"; then
+            $wine_executable /tmp/webview2-installer.exe /silent /install
+            show_message "[3/7] WebView2 runtime installed."
+        else
+            show_message "[3/7] WebView2 download failed; the community login and Market will not work."
+        fi
+        rm -f /tmp/webview2-installer.exe
+    else
+        show_message "[3/7] WebView2 runtime is already installed."
+    fi
+    # Browser arguments for WebView2 instances created by the terminal (official WebView2 policy)
+    $wine_executable reg add "HKEY_CURRENT_USER\\Software\\Policies\\Microsoft\\Edge\\WebView2\\AdditionalBrowserArguments" \
+        /v terminal64.exe /t REG_SZ /d "$WEBVIEW2_ARGS" /f >/dev/null 2>&1
 fi
 
 # Recheck if MetaTrader 5 is installed

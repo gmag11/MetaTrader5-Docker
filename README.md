@@ -192,6 +192,18 @@ True
 
 - `initialize()` returns `(-10005, 'IPC timeout')`: a modal dialog is open in the terminal, usually the first-run account wizard described above. Open the web interface, finish or close it, and try again.
 - The installer stops with "A debugger has been found running in your system": the image was built with Wine 11.0 (`winehq-stable`), which trips MetaTrader's anti-debugger check. The Dockerfile installs a pinned Wine development release instead (`WINE_BRANCH` and `WINE_VERSION` build arguments).
+- The MQL5.community login or the Market opens an invisible window that blocks the terminal: MetaTrader draws these panels with Microsoft Edge WebView2. See [MQL5.community login and Market](#mql5community-login-and-market).
+
+### MQL5.community login and Market
+
+MetaTrader 5 shows the MQL5.community login, the Market and other web panels with Microsoft Edge WebView2. On the first start the container downloads Microsoft's official WebView2 runtime (about 300 MB) and installs it in the Wine prefix, so it is kept in the `/config` volume.
+
+Under Wine these panels render in software and are not stable: parts of the page may stay grey or fail to repaint, but you can log in with your MQL5.community account. If a panel stays blank, close it, or restart the container: the terminal does not start WebView2 again in the same session after a failure.
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `INSTALL_WEBVIEW2` | `true` | Set to `false` to skip the WebView2 runtime. The community login and the Market will not work. |
+| `WEBVIEW2_ARGS` | `--no-sandbox --use-angle=swiftshader --use-gl=angle --enable-unsafe-swiftshader --in-process-gpu --disable-direct-composition` | Browser arguments for the terminal's WebView2 panels, written on every start to the official WebView2 policy key `AdditionalBrowserArguments`. |
 
 ## Configuration
 
